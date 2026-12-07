@@ -1,10 +1,13 @@
 import { useRef, useEffect, useState, useCallback } from "react";
 import { VideoClip, TitleSettings } from "@/types";
 import { Button } from "@/components/ui/button";
-import { Play, Pause, Download, Loader2, CheckCircle2, Share2, AlertCircle, Clapperboard } from "lucide-react";
+import { Play, Pause, Download, Loader2, CheckCircle2, AlertCircle, Clapperboard } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { FFmpeg } from "@ffmpeg/ffmpeg";
-import { fetchFile, toBlobURL } from "@ffmpeg/util";
+import { fetchFile } from "@ffmpeg/util";
+// ffmpeg のコア（約32MB）は外部CDNではなく自前で配信する（バージョンも package.json で固定）
+import ffmpegCoreURL from "@ffmpeg/core?url";
+import ffmpegWasmURL from "@ffmpeg/core/wasm?url";
 
 interface VideoPreviewProps {
   clips: VideoClip[];
@@ -52,7 +55,6 @@ export function VideoPreview({ clips, titleSettings }: VideoPreviewProps) {
 
   const loadFFmpeg = async () => {
     if (ffmpegRef.current) return ffmpegRef.current;
-    const baseURL = "https://unpkg.com/@ffmpeg/core@0.12.6/dist/esm";
     const ffmpeg = new FFmpeg();
     ffmpeg.on("progress", ({ progress }) => {
       if (exportPhase === "encoding") {
@@ -60,8 +62,8 @@ export function VideoPreview({ clips, titleSettings }: VideoPreviewProps) {
       }
     });
     await ffmpeg.load({
-      coreURL: await toBlobURL(`${baseURL}/ffmpeg-core.js`, "text/javascript"),
-      wasmURL: await toBlobURL(`${baseURL}/ffmpeg-core.wasm`, "application/wasm"),
+      coreURL: ffmpegCoreURL,
+      wasmURL: ffmpegWasmURL,
     });
     ffmpegRef.current = ffmpeg;
     return ffmpeg;
@@ -136,7 +138,7 @@ export function VideoPreview({ clips, titleSettings }: VideoPreviewProps) {
         ctx.fillText(text.toUpperCase(), centerX, height * 0.92);
         break;
 
-      case "camcorder":
+      case "camcorder": {
         ctx.textAlign = "left";
         ctx.textBaseline = "bottom";
         ctx.font = `${height * 0.04}px "JetBrains Mono", monospace`;
@@ -149,6 +151,7 @@ export function VideoPreview({ clips, titleSettings }: VideoPreviewProps) {
         ctx.textAlign = "right";
         ctx.fillText(text.toUpperCase(), width * 0.94, height * 0.94);
         break;
+      }
 
       case "cinematic": {
         const barHeight = height * 0.12;
@@ -212,6 +215,9 @@ export function VideoPreview({ clips, titleSettings }: VideoPreviewProps) {
       }
       timeAccumulator += clip.clipDuration;
     }
+
+    // クリップが0個、または time が全体の長さを超えている場合は黒画面のまま終了
+    if (!activeClip) return;
 
     // --------- 事前シーク（Pre-seek）と次の動画の準備 ---------
     // 黒いもたつきを防ぐため、再生中の現在のクリップとは別に、
@@ -439,18 +445,18 @@ export function VideoPreview({ clips, titleSettings }: VideoPreviewProps) {
       setExportProgress(100);
 
       const data = await ffmpeg.readFile("out.mp4");
-      const mp4Blob = new Blob([data], { type: "video/mp4" });
+      const mp4Blob = new Blob([data as Uint8Array<ArrayBuffer>], { type: "video/mp4" });
       setExportBlob(mp4Blob);
 
       // Cleanup
       for (let i = 0; i < totalFrames; i++) await ffmpeg.deleteFile(`f${i.toString().padStart(5, '0')}.jpg`);
       for (let i = 0; i < clips.length; i++) {
         const ext = clips[i].file.name.split('.').pop() || 'mp4';
-        try { await ffmpeg.deleteFile(`clip${i}.${ext}`); } catch (e) { }
-        try { await ffmpeg.deleteFile(`audio${i}.aac`); } catch (e) { }
+        try { await ffmpeg.deleteFile(`clip${i}.${ext}`); } catch { /* 存在しないファイルは無視 */ }
+        try { await ffmpeg.deleteFile(`audio${i}.aac`); } catch { /* 存在しないファイルは無視 */ }
       }
-      try { await ffmpeg.deleteFile('concat.txt'); } catch (e) { }
-      try { await ffmpeg.deleteFile('merged_audio.aac'); } catch (e) { }
+      try { await ffmpeg.deleteFile('concat.txt'); } catch { /* 存在しないファイルは無視 */ }
+      try { await ffmpeg.deleteFile('merged_audio.aac'); } catch { /* 存在しないファイルは無視 */ }
 
       // 作成完了の合図としてポップアップを表示
       setSuccessMessage("動画が完成しました！\n下部ボタンから保存してください");

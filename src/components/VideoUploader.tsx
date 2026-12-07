@@ -1,4 +1,4 @@
-import React, { useCallback } from "react";
+import { useCallback } from "react";
 import { useDropzone, DropzoneOptions } from "react-dropzone";
 import { Upload, FileVideo } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -21,7 +21,7 @@ export function VideoUploader({ onUpload, className }: VideoUploaderProps) {
     accept: {
       "video/*": [],
     },
-  } as any);
+  });
 
   return (
     <div
