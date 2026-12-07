@@ -3,6 +3,7 @@ import { VideoClip } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { formatTime } from "@/lib/utils";
+import { drawVideoCover, seekVideo } from "@/lib/videoCanvas";
 import { Trash2, Play, Pause, ImageIcon } from "lucide-react";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -14,11 +15,13 @@ interface ClipItemProps {
   onRemove: (id: string) => void;
 }
 
+const THUMBNAIL_SIZE = 192;
+
 export function ClipItem({ clip, index, onUpdate, onRemove }: ClipItemProps) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [thumbnail, setThumbnail] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
-  const videoUrlRef = useRef<string | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
   const {
     attributes,
@@ -36,86 +39,68 @@ export function ClipItem({ clip, index, onUpdate, onRemove }: ClipItemProps) {
     opacity: isDragging ? 0.5 : 1,
   };
 
-  // サムネイル生成
+  // サムネイル生成（スライダー操作中は作り直さず、止まってから 250ms 後に作る）
   useEffect(() => {
-    let isMounted = true;
-    const captureThumbnail = async () => {
-      const video = document.createElement("video");
-      const url = URL.createObjectURL(clip.file);
-      video.src = url;
-      video.muted = true;
-      video.playsInline = true;
+    let cancelled = false;
+    const video = document.createElement("video");
+    const url = URL.createObjectURL(clip.file);
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = "auto";
 
-      // 0:00だと真っ黒になることが多いため、0.05秒ほどオフセットして抽出
-      video.currentTime = Math.min(clip.startTime + 0.05, clip.duration);
-      video.load(); // iOS Safari等への明示的なロード指示
-
-      await new Promise<void>((resolve) => {
-        const onSeeked = () => {
-          video.removeEventListener('seeked', onSeeked);
-          resolve();
-        };
-        video.addEventListener('seeked', onSeeked);
-        // Fallback
-        setTimeout(resolve, 1500);
+    const timer = setTimeout(async () => {
+      const loaded = await new Promise<boolean>((resolve) => {
+        video.addEventListener("loadeddata", () => resolve(true), { once: true });
+        video.addEventListener("error", () => resolve(false), { once: true });
+        video.src = url;
+        video.load(); // iOS Safari 等への明示的なロード指示
       });
+      if (cancelled || !loaded) return;
 
-      if (!isMounted) {
-        URL.revokeObjectURL(url);
-        return;
-      }
+      // 0:00 は真っ黒なことが多いため、0.05秒ほどずらして抽出
+      await seekVideo(video, Math.min(clip.startTime + 0.05, Math.max(0, clip.duration - 0.01)), 1500);
+      if (cancelled) return;
 
+      // 正方形のサムネイル枠に合わせて中央を切り抜く（縦動画が潰れないように）
       const canvas = document.createElement("canvas");
-      canvas.width = 320;
-      canvas.height = 180;
+      canvas.width = THUMBNAIL_SIZE;
+      canvas.height = THUMBNAIL_SIZE;
       const ctx = canvas.getContext("2d");
-      if (ctx) {
-        ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-        setThumbnail(canvas.toDataURL("image/jpeg", 0.7));
-      }
+      if (!ctx) return;
+      drawVideoCover(ctx, video, canvas.width, canvas.height);
+      setThumbnail(canvas.toDataURL("image/jpeg", 0.7));
+    }, 250);
 
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      video.removeAttribute("src");
+      video.load();
       URL.revokeObjectURL(url);
     };
+  }, [clip.file, clip.startTime, clip.duration]);
 
-    captureThumbnail();
-    return () => { isMounted = false; };
-  }, [clip.file, clip.startTime]);
+  // 個別プレビュー用の URL は最初に再生したときに作り、不要になったら破棄する
+  useEffect(() => {
+    if (!previewUrl) return;
+    return () => URL.revokeObjectURL(previewUrl);
+  }, [previewUrl]);
 
   const handlePlayPreview = (e: React.MouseEvent) => {
     e.stopPropagation();
-
-    if (!videoUrlRef.current) {
-      videoUrlRef.current = URL.createObjectURL(clip.file);
-    }
-
-    if (isPlaying) {
-      if (videoRef.current) videoRef.current.pause();
-      setIsPlaying(false);
-    } else {
-      setIsPlaying(true);
-    }
+    if (!previewUrl) setPreviewUrl(URL.createObjectURL(clip.file));
+    if (isPlaying) videoRef.current?.pause();
+    setIsPlaying(!isPlaying);
   };
 
   useEffect(() => {
-    if (isPlaying && videoRef.current) {
-      videoRef.current.currentTime = clip.startTime;
-      videoRef.current.play().catch(console.error);
-
-      const timer = setTimeout(() => {
-        setIsPlaying(false);
-      }, clip.clipDuration * 1000);
-
-      return () => clearTimeout(timer);
-    }
-  }, [isPlaying, clip.startTime, clip.clipDuration]);
-
-  useEffect(() => {
-    return () => {
-      if (videoUrlRef.current) {
-        URL.revokeObjectURL(videoUrlRef.current);
-      }
-    };
-  }, []);
+    const video = videoRef.current;
+    if (!isPlaying || !video) return;
+    video.currentTime = clip.startTime;
+    video.play().catch(console.error);
+    const timer = setTimeout(() => setIsPlaying(false), clip.clipDuration * 1000);
+    return () => clearTimeout(timer);
+  }, [isPlaying, previewUrl, clip.startTime, clip.clipDuration]);
 
   return (
     <div ref={setNodeRef} style={style}>
@@ -126,10 +111,10 @@ export function ClipItem({ clip, index, onUpdate, onRemove }: ClipItemProps) {
       >
         {/* Thumbnail / Preview - Fixed width for mobile */}
         <div className="relative w-24 h-24 md:w-32 md:h-24 bg-gray-900 rounded-lg overflow-hidden shrink-0 group border border-[var(--color-border)]">
-          {isPlaying && videoUrlRef.current ? (
+          {isPlaying && previewUrl ? (
             <video
               ref={videoRef}
-              src={videoUrlRef.current}
+              src={previewUrl}
               className="w-full h-full object-cover"
               muted
               playsInline

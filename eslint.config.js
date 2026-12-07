@@ -12,10 +12,6 @@ export default tseslint.config(
     plugins: { "react-hooks": reactHooks },
     rules: {
       ...reactHooks.configs.recommended.rules,
-      // TODO: 既知のバグ修正（プレビュー/書き出し処理の作り直し）と一緒に解消してから error に戻す
-      "react-hooks/set-state-in-effect": "warn",
-      "react-hooks/refs": "warn",
-      "react-hooks/immutability": "warn",
     },
   },
   {
