@@ -1,4 +1,3 @@
-import React from "react";
 import { VideoClip } from "@/types";
 import { ClipItem } from "./ClipItem";
 import { motion, AnimatePresence } from "motion/react";

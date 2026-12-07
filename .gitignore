@@ -1,8 +1,11 @@
 node_modules/
-build/
 dist/
 coverage/
+test-results/
+playwright-report/
+e2e/fixtures/
+screenshots/
 .DS_Store
 *.log
 .env*
-screenshots/
+.vercel

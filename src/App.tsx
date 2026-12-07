@@ -3,10 +3,38 @@ import { VideoUploader } from "@/components/VideoUploader";
 import { ClipTimeline } from "@/components/ClipTimeline";
 import { VideoPreview } from "@/components/VideoPreview";
 import { VideoClip, TitleSettings, TEXT_STYLES } from "@/types";
-import { v4 as uuidv4 } from "uuid";
 import { motion, AnimatePresence } from "motion/react";
-import { Plus, Type, ChevronDown, ChevronUp, Share2 } from "lucide-react";
+import { Plus, Type, ChevronDown, ChevronUp, Share2, AlertCircle, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+
+/** 1クリップあたりの最大の長さ（秒） */
+const MAX_CLIP_DURATION = 1.0;
+
+/** 動画の長さ（秒）を読む。読めない動画は null（10秒で打ち切り） */
+function readVideoDuration(file: File): Promise<number | null> {
+  return new Promise((resolve) => {
+    const video = document.createElement("video");
+    const url = URL.createObjectURL(file);
+    let settled = false;
+    const finish = (duration: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      video.removeAttribute("src");
+      video.load();
+      URL.revokeObjectURL(url);
+      resolve(duration);
+    };
+    const timer = setTimeout(() => finish(null), 10_000);
+    video.preload = "metadata";
+    video.muted = true;
+    video.playsInline = true;
+    video.onloadedmetadata = () =>
+      finish(Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null);
+    video.onerror = () => finish(null);
+    video.src = url;
+  });
+}
 
 export default function App() {
   const [clips, setClips] = useState<VideoClip[]>([]);
@@ -15,32 +43,34 @@ export default function App() {
     style: "simple",
   });
   const [showTitleSettings, setShowTitleSettings] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   const handleUpload = async (files: File[]) => {
+    const durations = await Promise.all(files.map(readVideoDuration));
     const newClips: VideoClip[] = [];
+    const rejected: string[] = [];
 
-    for (const file of files) {
-      const duration = await new Promise<number>((resolve) => {
-        const video = document.createElement("video");
-        video.preload = "metadata";
-        video.onloadedmetadata = () => {
-          window.URL.revokeObjectURL(video.src);
-          resolve(video.duration);
-        };
-        video.src = URL.createObjectURL(file);
-      });
-
+    files.forEach((file, i) => {
+      const duration = durations[i];
+      if (duration === null) {
+        rejected.push(file.name);
+        return;
+      }
       newClips.push({
-        id: uuidv4(),
+        id: crypto.randomUUID(),
         file,
         thumbnail: "",
         duration,
         startTime: 0,
-        clipDuration: 1.0,
+        // 1秒未満の動画はその長さだけ使う（プレビューと書き出しの長さを一致させるため）
+        clipDuration: Math.min(MAX_CLIP_DURATION, duration),
       });
-    }
+    });
 
-    setClips((prev) => [...prev, ...newClips]);
+    setUploadError(
+      rejected.length > 0 ? `読み込めない動画があったため追加しませんでした：${rejected.join("、")}` : null,
+    );
+    if (newClips.length > 0) setClips((prev) => [...prev, ...newClips]);
   };
 
   const handleUpdateClip = (id: string, updates: Partial<VideoClip>) => {
@@ -71,16 +101,23 @@ export default function App() {
         <button
           onClick={() => {
             if (navigator.share) {
-              navigator.share({
-                title: 'The 1s Vlog.',
-                text: '1秒動画を繋げるVlogアプリ',
-                url: window.location.href,
-              });
+              navigator
+                .share({
+                  title: "The 1s Vlog.",
+                  text: "1秒動画を繋げるVlogアプリ",
+                  url: window.location.href,
+                })
+                .catch(() => {
+                  /* 共有シートを閉じた場合など */
+                });
             } else {
-              navigator.clipboard.writeText(window.location.href);
-              alert("リンクをコピーしました");
+              navigator.clipboard
+                .writeText(window.location.href)
+                .then(() => alert("リンクをコピーしました"))
+                .catch(() => alert(window.location.href));
             }
           }}
+          aria-label="このアプリを共有"
           className="w-10 h-10 rounded-full flex items-center justify-center bg-black/5 hover:bg-black/10 active:scale-90 transition-all border border-black/5"
         >
           <Share2 className="w-5 h-5 text-black/60" />
@@ -166,6 +203,16 @@ export default function App() {
           <div className="flex items-center justify-between">
             <h2 className="font-display italic text-lg text-[var(--color-text)]">Clips <span className="font-display not-italic text-sm text-[var(--color-text-muted)] ml-1">({clips.length})</span></h2>
           </div>
+
+          {uploadError && (
+            <div role="alert" className="p-3 bg-red-50 text-red-600 rounded-2xl flex items-start gap-2 border border-red-100">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <p className="flex-1 text-[11px] font-bold leading-snug">{uploadError}</p>
+              <button onClick={() => setUploadError(null)} aria-label="閉じる" className="shrink-0">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
 
           <ClipTimeline
             clips={clips}
